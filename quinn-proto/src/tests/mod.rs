@@ -2464,7 +2464,7 @@ fn datagram_space_accounts_for_each_queued_entry() {
     let before = queue.send_buffer_space();
     for n in 1..=4 {
         queue.send(Bytes::from_static(b"abc"), false).unwrap();
-        assert_eq!(queue.send_buffer_space(), before - n * (3 + crate::Datagrams::BUFFER_OVERHEAD));
+        assert_eq!(queue.send_buffer_space(), before - n * (3 + Datagrams::BUFFER_OVERHEAD));
     }
 }
 

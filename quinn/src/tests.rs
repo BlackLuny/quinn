@@ -767,10 +767,10 @@ async fn remote_address_watch_reports_migration() {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let cert = CertificateDer::from(cert.cert);
-    let mut roots = rustls::RootCertStore::empty();
+    let mut roots = RootCertStore::empty();
     roots.add(cert.clone()).unwrap();
 
-    let mut client = Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+    let client = Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
     client
         .set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots)).unwrap());
     let server_config =
@@ -803,7 +803,7 @@ async fn remote_address_watch_reports_migration() {
     let mut stream = client_conn.open_uni().await.unwrap();
     stream.write_all(b"moved").await.unwrap();
 
-    tokio::time::timeout(Duration::from_secs(5), watch.changed())
+    timeout(Duration::from_secs(5), watch.changed())
         .await
         .expect("the watch must report the migration")
         .unwrap();
