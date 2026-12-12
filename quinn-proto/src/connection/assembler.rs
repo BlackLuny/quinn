@@ -109,9 +109,17 @@ impl Assembler {
         self.buffered = 0;
         let mut fragmented_buffered = 0;
         let mut offset = 0;
+        let compact_chunks = buffers.len() > MAX_CHUNKS;
         for chunk in buffers.iter_mut().rev() {
             chunk.try_mark_defragment(offset);
             let size = chunk.bytes.len();
+            // Full-size packets can be contiguous yet individually well utilized.
+            // Coalesce small buffers under chunk pressure before applying the gap
+            // limit. Leave large, previously compacted spans in place to avoid
+            // repeatedly copying the entire receive window behind a slow reader.
+            if compact_chunks && size != 0 && size <= 16 * 1024 {
+                chunk.defragmented = false;
+            }
             offset = chunk.offset + size as u64;
             self.buffered += size;
             if !chunk.defragmented {
@@ -223,6 +231,16 @@ impl Assembler {
     /// Number of bytes consumed by the application
     pub(super) fn bytes_read(&self) -> u64 {
         self.bytes_read
+    }
+
+    /// An ordered reader cannot progress because the next available chunk follows a gap.
+    /// Contiguous data waiting for a slow application is deliberately excluded.
+    pub(super) fn read_blocked_on_gap(&self) -> bool {
+        self.state.is_ordered()
+            && self
+                .data
+                .peek()
+                .is_some_and(|chunk| chunk.offset > self.bytes_read)
     }
 
     /// Discard all buffered data
@@ -677,6 +695,26 @@ mod test {
     }
 
     #[test]
+    fn contiguous_full_packets_survive_a_stalled_reader() {
+        let mut x = Assembler::new();
+        const LEN: usize = 1200;
+        let packets = 3 * COMPACT_THRESHOLD + 4;
+        for i in 0..packets {
+            let payload = Bytes::from(vec![i as u8; LEN]);
+            x.insert((i * LEN) as u64, payload, LEN).unwrap();
+            assert!(x.data.len() <= COMPACT_THRESHOLD);
+        }
+        let mut received = 0;
+        while let Some(bytes) = next(&mut x, 4096) {
+            for byte in bytes {
+                assert_eq!(byte, (received / LEN) as u8);
+                received += 1;
+            }
+        }
+        assert_eq!(received, packets * LEN);
+    }
+
+    #[test]
     fn bounded_chunks_under_low_over_allocation() {
         // Gapped frames whose `allocation_size` equals their length hold
         // `over_allocation` at zero, so that trigger never fires.
@@ -751,5 +789,23 @@ mod test {
 
     fn next(x: &mut Assembler, size: usize) -> Option<Bytes> {
         x.read(size, true).map(|chunk| chunk.bytes)
+    }
+}
+
+#[cfg(test)]
+mod adaptive_gap_tests {
+    use super::*;
+    #[test]
+    fn gap_is_distinct_from_application_backpressure() {
+        let mut assembler = Assembler::new();
+        assembler.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
+        assert!(!assembler.read_blocked_on_gap());
+        assembler.read(1, true).unwrap();
+        assert!(!assembler.read_blocked_on_gap());
+        assembler.read(3, true).unwrap();
+        assembler.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
+        assert!(assembler.read_blocked_on_gap());
+        assembler.ensure_ordering(false).unwrap();
+        assert!(!assembler.read_blocked_on_gap());
     }
 }
