@@ -2008,6 +2008,7 @@ dependencies = [
  "hex-literal",
  "lru-slab",
  "qlog",
+ "quinn-udp",
  "rand",
  "rand_pcg",
  "rcgen",

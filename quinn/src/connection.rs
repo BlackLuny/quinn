@@ -574,8 +574,19 @@ impl Connection {
         RemoteAddressWatcher { receiver }
     }
 
-    /// The local IP address which was used when the peer established
-    /// the connection
+    /// Watch the peer's UDP address
+    ///
+    /// The watched value is updated whenever [`remote_address`](Self::remote_address) changes:
+    /// when the peer migrates, and when a migration fails validation and the connection falls
+    /// back to the previous path. A migration is reported as soon as the connection switches to
+    /// the new address, before that address has been validated.
+    pub fn remote_address_watch(&self) -> watch::Receiver<SocketAddr> {
+        self.watch_remote_address().receiver
+    }
+
+    /// The local IP address used by the current network path
+    ///
+    /// This follows authenticated peer migration and is restored on path-validation fallback.
     ///
     /// This can be different from the address the endpoint is bound to, in case
     /// the endpoint is bound to a wildcard address like `0.0.0.0` or `::`.
@@ -605,6 +616,15 @@ impl Connection {
             .inner
             .congestion_state()
             .clone_box()
+    }
+
+    /// Swap the congestion controller for the primary path at runtime.
+    ///
+    /// Hysteria2 negotiates the Brutal rate after authentication.
+    pub fn set_congestion_controller(&self, controller: Box<dyn Controller>) {
+        let mut conn = self.0.state.lock("set_congestion_controller");
+        conn.inner.set_congestion_controller(controller);
+        conn.wake();
     }
 
     /// Succeeds when an incoming connection is proven not to be a replay attack.
@@ -728,6 +748,23 @@ impl Connection {
         let mut conn = self.0.state.lock("set_receive_window");
         conn.inner.set_receive_window(receive_window);
         conn.wake();
+    }
+
+    /// Increase the per-stream receive window. Decreases are ignored.
+    /// Open streams receive credit immediately; future streams on their first read.
+    pub fn set_stream_receive_window(&self, window: VarInt) {
+        let mut conn = self.0.state.lock("set_stream_receive_window");
+        conn.inner.set_stream_receive_window(window);
+        conn.wake();
+    }
+
+    /// Delivery counters for active receive streams. Scans live stream state.
+    pub fn receive_stream_stats(&self) -> Vec<proto::ReceiveStreamStats> {
+        self.0
+            .state
+            .lock("receive_stream_stats")
+            .inner
+            .receive_stream_stats()
     }
 
     /// Modify the number of remotely initiated bidirectional streams that may be concurrently open
@@ -1248,11 +1285,13 @@ impl State {
                     wake_stream(id, &mut self.blocked_writers);
                 }
                 PathUpdated => {
-                    // Using `send_replace` since `send` does not update the value
-                    // when there are no subscribed receivers.
-                    let _ = self
-                        .remote_address
-                        .send_replace(self.inner.remote_address());
+                    // A change of local destination alone leaves the peer unchanged.
+                    let remote = self.inner.remote_address();
+                    self.remote_address.send_if_modified(|published| {
+                        let changed = *published != remote;
+                        *published = remote;
+                        changed
+                    });
                 }
                 _ => {}
             }

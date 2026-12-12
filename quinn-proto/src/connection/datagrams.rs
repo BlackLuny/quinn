@@ -82,6 +82,11 @@ impl Datagrams<'_> {
         self.conn.datagrams.recv()
     }
 
+    /// Memory charged for each queued datagram in addition to its payload.
+    /// When checking a batch against [`Self::send_buffer_space`], include
+    /// this overhead for all but the first datagram in the batch.
+    pub const BUFFER_OVERHEAD: usize = size_of::<Datagram>();
+
     /// Bytes available in the outgoing datagram buffer
     ///
     /// When greater than zero, [`send`](Self::send)ing a datagram of at most this size is
@@ -90,8 +95,8 @@ impl Datagrams<'_> {
         self.conn
             .config
             .datagram_send_buffer_size
-            .saturating_sub(self.conn.datagrams.outgoing.payload_bytes)
-            .saturating_sub(size_of::<Datagram>())
+            .saturating_sub(self.conn.datagrams.outgoing.memory_used())
+            .saturating_sub(Self::BUFFER_OVERHEAD)
     }
 }
 
