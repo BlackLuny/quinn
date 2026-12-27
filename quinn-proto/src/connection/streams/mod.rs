@@ -252,6 +252,12 @@ impl<'a> SendStream<'a> {
             .ok_or(WriteError::ClosedStream)?;
 
         if limit == 0 {
+            // Report a stop even though nothing could be written. The peer may only return the
+            // connection-level credit held by this stream once it knows the final size, so an
+            // application left waiting here would never reset the stream and never be unblocked.
+            if let (true, Some(error_code)) = (stream.is_writable(), stream.stop_reason) {
+                return Err(WriteError::Stopped(error_code));
+            }
             trace!(
                 stream = %self.id, max_data = self.state.max_data, data_sent = self.state.data_sent,
                 "write blocked by connection-level flow control or send window"

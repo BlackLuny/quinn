@@ -2132,6 +2132,55 @@ fn stop_during_finish() {
     );
 }
 
+/// A stream stopped by the peer must say so even while the connection-level window is used up
+#[test]
+fn stop_while_connection_blocked() {
+    let _guard = subscribe();
+    let mut pair = Pair::new(
+        Default::default(),
+        ServerConfig {
+            transport: Arc::new(TransportConfig {
+                receive_window: 2000u32.into(),
+                ..TransportConfig::default()
+            }),
+            ..server_config()
+        },
+    );
+    let (client_ch, server_ch) = pair.connect();
+
+    // `held` keeps most of the window. What `s` holds is too little for the receiver to announce
+    // new credit when it stops reading, so the connection stays blocked.
+    let held = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    assert_eq!(
+        pair.client_send(client_ch, held).write(&[0xAB; 1900]),
+        Ok(1900)
+    );
+    assert_eq!(pair.client_send(client_ch, s).write(&[0xAB; 200]), Ok(100));
+    assert_eq!(
+        pair.client_send(client_ch, s).write(&[0xAB; 100]),
+        Err(WriteError::Blocked)
+    );
+    pair.drive();
+
+    const ERROR: VarInt = VarInt(42);
+    pair.server_recv(server_ch, s).stop(ERROR).unwrap();
+    pair.drive();
+
+    // Other streams are still blocked, so credit did not hide the stop
+    assert_eq!(
+        pair.client_send(client_ch, held).write(&[0xAB; 100]),
+        Err(WriteError::Blocked)
+    );
+    assert_eq!(
+        pair.client_send(client_ch, s).write(&[0xAB; 100]),
+        Err(WriteError::Stopped(ERROR))
+    );
+    pair.client_send(client_ch, s).reset(ERROR).unwrap();
+    pair.drive();
+    assert_eq!(pair.client_streams(client_ch).send_streams(), 1);
+}
+
 // Ensure we can recover from loss of tail packets when the congestion window is full
 #[test]
 fn congested_tail_loss() {
